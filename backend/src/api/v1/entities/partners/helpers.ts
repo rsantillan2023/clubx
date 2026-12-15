@@ -166,7 +166,23 @@ export const getPartner = async (partnerParams: IPartnerParams, roles: number[],
     const id_state = partnerJson.id_state;
     const isNormalState = id_state != null && ![EPartnerState.SOCIO_NO_FRECUENTE, EPartnerState.SOCIO_SUSPENDIDO, EPartnerState.SOCIO_EXPULSADO, EPartnerState.SOCIO_INVITADO].includes(id_state);
     const lastVisitTooOld = last_visit != null && new Date(last_visit).getTime() <= yearAgo.getTime();
+    // Una reactivación en el último año cuenta como actividad: sin esto el socio vuelve a quedar no frecuente antes de registrar el ingreso.
+    let reactivatedWithinYear = false;
     if (isNormalState && lastVisitTooOld && (partnerId ?? 0) > 0) {
+      const lastReactivations = await DEGIRA_DB.query<{ last_reactivation: Date | null }>(`
+        SELECT MAX(operation_date) AS last_reactivation
+        FROM Operations
+        WHERE id_partner = :partnerId
+        AND id_operation_type = :reactivationType
+      `, {
+        replacements: { partnerId, reactivationType: EOpertationType.REACTIVACION_MEMBRESIA },
+        type: QueryTypes.SELECT,
+        transaction,
+      });
+      const last_reactivation = lastReactivations.length > 0 ? lastReactivations[0].last_reactivation : null;
+      reactivatedWithinYear = last_reactivation != null && new Date(last_reactivation).getTime() > yearAgo.getTime();
+    }
+    if (isNormalState && lastVisitTooOld && !reactivatedWithinYear && (partnerId ?? 0) > 0) {
       await Partner.update(
         { id_state: EPartnerState.SOCIO_NO_FRECUENTE },
         { where: { id_partner: partnerId }, transaction }
@@ -1006,7 +1022,20 @@ export const updatePartnerMembership = async (transaction?: Transaction) => {
       transaction,
     });
 
-    const lastYearPartnerIds = lastYearVisits.map((visit) => Number(visit.toJSON().id_partner));
+    const lastYearReactivations = await Operation.findAll({
+      where: {
+        id_partner: partnersIds,
+        id_operation_type: EOpertationType.REACTIVACION_MEMBRESIA,
+        operation_date: { [Op.gt]: yearAgo },
+      },
+      attributes: ['id_partner'],
+      transaction,
+    });
+
+    const lastYearPartnerIds = [
+      ...lastYearVisits.map((visit) => Number(visit.toJSON().id_partner)),
+      ...lastYearReactivations.map((operation) => Number(operation.toJSON().id_partner)),
+    ];
 
     //Buscar todas las visitas de esos socios y que en su ultima visita el campo last_visit sea menor a la fecha de hoy menos un año
     const latestVisits = await Visit.findAll({
@@ -1047,6 +1076,104 @@ export const updatePartnerMembership = async (transaction?: Transaction) => {
     console.log(error);
     throw error;
   }
+};
+
+export interface IRevencidoPartner {
+  id_partner: number;
+  alias: string;
+  partner_name: string;
+  partner_dni: string;
+  partner_phone: string | null;
+  visit_type: string | null;
+  last_reactivation: Date;
+  last_visit: Date | null;
+}
+
+/** Socios en estado no frecuente que tienen una reactivación en el último año (quedaron vencidos por error tras reactivarse). */
+export const getRevencidosAfterReactivation = async (transaction?: Transaction): Promise<IRevencidoPartner[]> => {
+  const yearAgo = argentinianDate(new Date(new Date().setFullYear(new Date().getFullYear() - 1)));
+  return DEGIRA_DB.query<IRevencidoPartner>(`
+    SELECT p.id_partner,
+           p.alias,
+           p.partner_name,
+           p.partner_dni,
+           p.partner_phone,
+           vt.description AS visit_type,
+           r.last_reactivation,
+           v.last_visit
+    FROM Partners p
+    JOIN (
+      SELECT id_partner, MAX(operation_date) AS last_reactivation
+      FROM Operations
+      WHERE id_operation_type = :reactivationType
+      GROUP BY id_partner
+    ) r ON r.id_partner = p.id_partner
+    LEFT JOIN (
+      SELECT id_partner, MAX(last_visit) AS last_visit
+      FROM Visits
+      GROUP BY id_partner
+    ) v ON v.id_partner = p.id_partner
+    LEFT JOIN Visits_Types vt ON vt.id_visit_type = p.id_visit_type_usualy
+    WHERE p.id_state = :noFrecuente
+      AND r.last_reactivation > :yearAgo
+    ORDER BY r.last_reactivation DESC
+  `, {
+    replacements: {
+      reactivationType: EOpertationType.REACTIVACION_MEMBRESIA,
+      noFrecuente: EPartnerState.SOCIO_NO_FRECUENTE,
+      yearAgo,
+    },
+    type: QueryTypes.SELECT,
+    transaction,
+  });
+};
+
+/** Pasa a socio normal solo a los ids indicados que sigan cumpliendo el criterio de getRevencidosAfterReactivation. */
+export const fixRevencidosAfterReactivation = async (ids: number[], id_user: number, roles: number[]) => {
+  return DEGIRA_DB.transaction(async (transaction) => {
+    const eligible = await getRevencidosAfterReactivation(transaction);
+    const requested = new Set(ids.map(Number));
+    const toFix = eligible.filter((p) => requested.has(Number(p.id_partner)));
+
+    if (!toFix.length) {
+      return { updated: 0, partners: [] as IRevencidoPartner[] };
+    }
+
+    await Partner.update(
+      { id_state: EPartnerState.SOCIO_NORMAL },
+      {
+        where: {
+          id_partner: toFix.map((p) => p.id_partner),
+          id_state: EPartnerState.SOCIO_NO_FRECUENTE,
+        },
+        transaction,
+      },
+    );
+
+    const operationDate = argentinianDate(new Date());
+    const dayOfWeek = getVisitDate(new Date());
+    await Operation.bulkCreate(toFix.map((p) => ({
+      id_user,
+      id_partner: Number(p.id_partner),
+      id_operation_type: EOpertationType.MODIFICACION_SOCIO,
+      operation_log: JSON.stringify({
+        id_state: EPartnerState.SOCIO_NORMAL,
+        motivo: 'Corrección: socio vencido nuevamente tras reactivación',
+      }),
+      operation_metadata: JSON.stringify({
+        id_state_anterior: EPartnerState.SOCIO_NO_FRECUENTE,
+        id_state: EPartnerState.SOCIO_NORMAL,
+        last_reactivation: p.last_reactivation,
+        operation_date: operationDate,
+        id_role: roles,
+      }),
+      operation_date: operationDate,
+      id_role: getFirstRoleId(roles),
+      id_day: dayOfWeek,
+    })), { transaction });
+
+    return { updated: toFix.length, partners: toFix };
+  });
 };
 
 export const partnerLiteDischarge = async (
