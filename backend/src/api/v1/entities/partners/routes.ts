@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { adminRoleValidator, cajaRoleValidator, jwtValidator, validRole } from '../../middlewares';
-import { getPartnerByDni, getPartnerInside, getPartnerSearcher, membershipReactivation, partnerMembershipChecker, postPartnerDischarge, updatePartner, postPartnerLiteDischarge, getPartners, getHistoricalVisitsController, getHistoricalNonCashPaymentsController, getHistogramController, getDatesWithVisitsController, getVisitsWithConsumptionsController, getDatesWithConsumptionsController, getMensualVisitTypeIdController, postMensualSchemeController, patchPartnerNoPagaController, patchPartnerVisitTypeController } from './controllers';
+import { getPartnerByDni, getPartnerInside, getPartnerSearcher, membershipReactivation, partnerMembershipChecker, postPartnerDischarge, updatePartner, postPartnerLiteDischarge, getPartners, getHistoricalVisitsController, getHistoricalNonCashPaymentsController, getHistogramController, getDatesWithVisitsController, getVisitsWithConsumptionsController, getDatesWithConsumptionsController, getMensualVisitTypeIdController, postMensualSchemeController, patchPartnerNoPagaController, patchPartnerVisitTypeController, postRevencidosListController, postRevencidosFixController } from './controllers';
 
 const routes = Router();
 
@@ -21,6 +21,10 @@ routes.put('/partner-check', partnerMembershipChecker)
 routes.post('/lite-discharge', [jwtValidator, adminRoleValidator,cajaRoleValidator, validRole], postPartnerLiteDischarge)
 
 routes.get('/list', [jwtValidator, adminRoleValidator, cajaRoleValidator, validRole], getPartners)
+
+// Corrección de socios vencidos nuevamente tras reactivarse (requiere clave)
+routes.post('/revencidos/list', [jwtValidator, adminRoleValidator, cajaRoleValidator, validRole], postRevencidosListController)
+routes.post('/revencidos/fix', [jwtValidator, adminRoleValidator, cajaRoleValidator, validRole], postRevencidosFixController)
 
 routes.get('/historical', [jwtValidator, adminRoleValidator, cajaRoleValidator, validRole], getHistoricalVisitsController)
 

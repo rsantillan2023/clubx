@@ -21,7 +21,11 @@ import {
   mensualSchemePayment,
   partnerAnotarNoPago,
   partnerChangeVisitTypeFromDatabase,
+  getRevencidosAfterReactivation,
+  fixRevencidosAfterReactivation,
 } from './helpers';
+
+const REVENCIDOS_FIX_KEY = process.env.REVENCIDOS_FIX_KEY || 'rasa1608';
 
 
 export const partnerMembershipChecker = async (req: Request, res: Response) => {
@@ -486,6 +490,41 @@ export const patchPartnerNoPagaController = async (req: Request, res: Response) 
     }
     const response = await partnerAnotarNoPago(
       id_partner_num,
+      Number(id_user),
+      Array.isArray(roles) ? roles : [],
+    );
+    responseHandler(response, res);
+  } catch (error: any) {
+    const { code = 400, message = 'Error Desconocido' } = error as IErrorResponse;
+    res.status(code).send({ message });
+  }
+};
+
+export const postRevencidosListController = async (req: Request, res: Response) => {
+  const { body: { clave = '' } } = req;
+  try {
+    if (clave !== REVENCIDOS_FIX_KEY) {
+      return res.status(403).send({ message: 'Clave incorrecta' });
+    }
+    const response = await getRevencidosAfterReactivation();
+    responseHandler(response, res);
+  } catch (error: any) {
+    const { code = 400, message = 'Error Desconocido' } = error as IErrorResponse;
+    res.status(code).send({ message });
+  }
+};
+
+export const postRevencidosFixController = async (req: Request, res: Response) => {
+  const { body: { clave = '', ids = [], id_user = '', roles = [] } } = req;
+  try {
+    if (clave !== REVENCIDOS_FIX_KEY) {
+      return res.status(403).send({ message: 'Clave incorrecta' });
+    }
+    if (!Array.isArray(ids) || !ids.length) {
+      return res.status(400).send({ message: 'No se indicaron socios a corregir' });
+    }
+    const response = await fixRevencidosAfterReactivation(
+      ids.map(Number).filter((id) => !isNaN(id)),
       Number(id_user),
       Array.isArray(roles) ? roles : [],
     );

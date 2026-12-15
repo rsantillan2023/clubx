@@ -75,6 +75,15 @@
       </v-col>
     </v-row>
 
+    <v-row class="mt-n4 mb-2">
+      <v-col cols="12" class="d-flex justify-end py-0">
+        <v-btn small text color="grey darken-1" @click="openRevencidosKeyDialog">
+          <v-icon left small>mdi-account-check</v-icon>
+          Corregir socios vencidos tras reactivación
+        </v-btn>
+      </v-col>
+    </v-row>
+
     <!-- Grilla de datos -->
     <v-row>
       <v-col cols="12" class="table-col-full-width">
@@ -233,6 +242,95 @@
       </v-card>
     </v-dialog>
 
+    <!-- Corrección de socios vencidos tras reactivación: paso 1, clave -->
+    <v-dialog v-model="revencidosKeyDialog" max-width="420px" persistent>
+      <v-card>
+        <v-card-title class="headline orange--text">
+          Ingrese la clave
+        </v-card-title>
+        <v-card-text>
+          <p class="text-body-2">
+            Esta acción busca socios que quedaron vencidos después de haber sido reactivados en el último año.
+          </p>
+          <v-text-field
+            v-model="revencidosKey"
+            label="Clave"
+            type="password"
+            outlined
+            dense
+            autofocus
+            :error-messages="revencidosKeyError"
+            @keyup.enter="searchRevencidos"
+          ></v-text-field>
+        </v-card-text>
+        <v-card-actions>
+          <v-spacer></v-spacer>
+          <v-btn text @click="closeRevencidos">Cancelar</v-btn>
+          <v-btn
+            color="orange"
+            dark
+            :loading="loadingRevencidos"
+            :disabled="!revencidosKey || loadingRevencidos"
+            @click="searchRevencidos"
+          >
+            Continuar
+          </v-btn>
+        </v-card-actions>
+      </v-card>
+    </v-dialog>
+
+    <!-- Corrección de socios vencidos tras reactivación: paso 2, listado y confirmación -->
+    <v-dialog v-model="revencidosListDialog" max-width="1000px" persistent>
+      <v-card>
+        <v-card-title class="headline orange--text">
+          Socios vencidos tras reactivación
+        </v-card-title>
+        <v-card-text>
+          <div v-if="!revencidos.length" class="text-body-1 py-4 text-center">
+            No hay socios para corregir.
+          </div>
+          <template v-else>
+            <p class="text-body-2">
+              Estos socios figuran como <strong>no frecuentes</strong> pero fueron reactivados en el último año.
+              Los seleccionados pasarán a <strong>socio normal</strong>. Destilde los que no quiera corregir.
+            </p>
+            <v-data-table
+              v-model="revencidosSelected"
+              :headers="revencidosHeaders"
+              :items="revencidos"
+              item-key="id_partner"
+              show-select
+              dense
+              disable-pagination
+              hide-default-footer
+              class="elevation-1"
+            >
+              <template v-slot:item.last_reactivation="{ item }">
+                {{ formatDateTime(item.last_reactivation) }}
+              </template>
+              <template v-slot:item.last_visit="{ item }">
+                {{ formatDateTime(item.last_visit) }}
+              </template>
+            </v-data-table>
+          </template>
+        </v-card-text>
+        <v-card-actions>
+          <v-spacer></v-spacer>
+          <v-btn text @click="closeRevencidos">{{ revencidos.length ? 'Cancelar' : 'Cerrar' }}</v-btn>
+          <v-btn
+            v-if="revencidos.length"
+            color="orange"
+            dark
+            :loading="fixingRevencidos"
+            :disabled="!revencidosSelected.length || fixingRevencidos"
+            @click="fixRevencidos"
+          >
+            Confirmar corrección ({{ revencidosSelected.length }})
+          </v-btn>
+        </v-card-actions>
+      </v-card>
+    </v-dialog>
+
     <!-- Dialog para mostrar observaciones completas -->
     <v-dialog v-model="observationsDialog" max-width="600px">
       <v-card>
@@ -279,6 +377,24 @@ export default {
       partnerVisitType: null,
       selectedVisitTypeId: null,
       savingVisitType: false,
+      revencidosKeyDialog: false,
+      revencidosListDialog: false,
+      revencidosKey: '',
+      revencidosKeyError: '',
+      loadingRevencidos: false,
+      fixingRevencidos: false,
+      revencidos: [],
+      revencidosSelected: [],
+      revencidosHeaders: [
+        { text: 'ID', value: 'id_partner' },
+        { text: 'Alias', value: 'alias' },
+        { text: 'Nombre', value: 'partner_name' },
+        { text: 'DNI', value: 'partner_dni' },
+        { text: 'Teléfono', value: 'partner_phone' },
+        { text: 'Tipo Visita', value: 'visit_type' },
+        { text: 'Última reactivación', value: 'last_reactivation' },
+        { text: 'Última visita', value: 'last_visit' },
+      ],
       options: {
         page: 1,
         itemsPerPage: 100,
@@ -443,6 +559,74 @@ export default {
     formatDate(date) {
       if (!date) return '-';
       return this.$moment(date).format('DD/MM/YYYY');
+    },
+    formatDateTime(date) {
+      if (!date) return '-';
+      return this.$moment(date).format('DD/MM/YYYY HH:mm');
+    },
+    openRevencidosKeyDialog() {
+      this.revencidosKey = '';
+      this.revencidosKeyError = '';
+      this.revencidosKeyDialog = true;
+    },
+    closeRevencidos() {
+      this.revencidosKeyDialog = false;
+      this.revencidosListDialog = false;
+      this.revencidosKey = '';
+      this.revencidosKeyError = '';
+      this.revencidos = [];
+      this.revencidosSelected = [];
+    },
+    async searchRevencidos() {
+      if (!this.revencidosKey || this.loadingRevencidos) return;
+      this.loadingRevencidos = true;
+      this.revencidosKeyError = '';
+      try {
+        const response = await this.$http.post(
+          `${process.env.VUE_APP_DEGIRA}partners/revencidos/list`,
+          { ...this.getBody(), clave: this.revencidosKey }
+        );
+        this.revencidos = (response && response.data && response.data.data) || [];
+        this.revencidosSelected = [...this.revencidos];
+        this.revencidosKeyDialog = false;
+        this.revencidosListDialog = true;
+      } catch (error) {
+        const status = error.response && error.response.status;
+        const msg = (error.response && error.response.data && error.response.data.message) || 'No se pudo obtener el listado';
+        if (status === 403) {
+          this.revencidosKeyError = msg;
+        } else {
+          this.$store.commit('showSnackbar', { text: msg, color: 'error' });
+        }
+      } finally {
+        this.loadingRevencidos = false;
+      }
+    },
+    async fixRevencidos() {
+      if (!this.revencidosSelected.length || this.fixingRevencidos) return;
+      this.fixingRevencidos = true;
+      try {
+        const response = await this.$http.post(
+          `${process.env.VUE_APP_DEGIRA}partners/revencidos/fix`,
+          {
+            ...this.getBody(),
+            clave: this.revencidosKey,
+            ids: this.revencidosSelected.map((p) => p.id_partner),
+          }
+        );
+        const updated = (response && response.data && response.data.data && response.data.data.updated) || 0;
+        this.$store.commit('showSnackbar', {
+          text: `Se corrigieron ${updated} socio(s)`,
+          color: 'success',
+        });
+        this.closeRevencidos();
+        await this.loadPartners();
+      } catch (error) {
+        const msg = (error.response && error.response.data && error.response.data.message) || 'No se pudieron corregir los socios';
+        this.$store.commit('showSnackbar', { text: msg, color: 'error' });
+      } finally {
+        this.fixingRevencidos = false;
+      }
     },
     getStateColor(idState) {
       const colorMap = {
